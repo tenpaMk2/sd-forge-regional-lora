@@ -182,9 +182,20 @@ class RegionalLoRA(scripts.Script):
                 )
                 te_entries.append((couples[e.line_index], mask, lora_set))
 
-        if not plan.useful:
+        if not plan.actionable:
             log(f"nothing to separate ({plan.describe(_short)}) - normal Forge Couple")
             return
+        dedupe_only = not plan.useful
+        if dedupe_only:
+            # No region differs from another (e.g. no character LoRAs at
+            # all), but a tag is written on several lines - Forge would
+            # apply it once per line. The controller below divides the
+            # duplicate registrations back to the written weight; the
+            # sampler collapses the identical region sets into one pass.
+            log(
+                "no regions to separate, correcting duplicated tags only "
+                f"({plan.describe(_short)})"
+            )
 
         if not glue.online_lora_enabled():
             self._fail(p, "on-the-fly LoRA is OFF. Turn on the fp16 LoRA / 'Patch LoRAs on-the-fly' setting (Diffusion in Low Bits -> Automatic (fp16 LoRA)) and reload the model")
@@ -237,6 +248,8 @@ class RegionalLoRA(scripts.Script):
         rl_sampler.STATE["run"] = run
 
         summary = f"{plan.describe(_short)} te={te_note}"
+        if dedupe_only:
+            summary += " dedupe-only"
         p.extra_generation_params[INFOTEXT_KEY] = summary
         log(summary)
 

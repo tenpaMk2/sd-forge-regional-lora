@@ -53,6 +53,11 @@ class RegionPlan:
     common: set = field(default_factory=set)     # units active everywhere
     source: str = ""                             # explicit / per_line / none
     notes: list[str] = field(default_factory=list)
+    # Units whose tag is written more than once in the whole prompt (on
+    # several lines, or twice on one line). Forge registers one patch per
+    # occurrence, so without the strength controller these would apply
+    # several times over even when there is nothing to separate regionally.
+    duplicated_units: set = field(default_factory=set)
 
     @property
     def regional_keys(self) -> set:
@@ -73,6 +78,20 @@ class RegionPlan:
         """Only worth the extra passes if at least two regions differ."""
         return bool(self.regional_keys) and len(set(self.region_sets)) >= 2
 
+    @property
+    def needs_dedupe(self) -> bool:
+        """A tag written more than once needs the strength controller even
+        when no region differs from another: otherwise Forge applies the
+        duplicate registrations on top of each other and the LoRA ends up
+        stronger than its written weight (e.g. a style LoRA written on
+        every line, with no character LoRA to separate at all)."""
+        return bool(self.duplicated_units)
+
+    @property
+    def actionable(self) -> bool:
+        """Worth installing the controller / sampler at all."""
+        return self.useful or self.needs_dedupe
+
     def describe(self, short=lambda k: k) -> str:
         # A LoRA with a single tag in the plan is shown by name; a LoRA
         # split into several tags (different weights) is shown per tag.
@@ -92,15 +111,32 @@ class RegionPlan:
         return " ".join(parts)
 
 
-def units_in_line(line: str, loras: list[LoraInfo]) -> set:
-    """The set of units (LoRA key, weight) whose tags are written on `line`.
-    Tags naming a LoRA that is not loaded are ignored."""
-    out = set()
+def unit_counts_in_line(line: str, loras: list[LoraInfo]) -> dict:
+    """How many times each unit's tag is written on `line` (a tag written
+    twice on one line counts twice). Tags naming a LoRA that is not loaded
+    are ignored."""
+    out: dict = {}
     for name, weight in lora_tags_in(line):
         info = next((l for l in loras if l.matches_name(name)), None)
         if info is not None:
-            out.add(_unit(info.key, weight))
+            unit = _unit(info.key, weight)
+            out[unit] = out.get(unit, 0) + 1
     return out
+
+
+def units_in_line(line: str, loras: list[LoraInfo]) -> set:
+    """The set of units (LoRA key, weight) whose tags are written on `line`.
+    Tags naming a LoRA that is not loaded are ignored."""
+    return set(unit_counts_in_line(line, loras))
+
+
+def _duplicated_units(raw_lines: list[str], loras: list[LoraInfo]) -> set:
+    """Units whose tag occurs more than once in the whole prompt."""
+    total: dict = {}
+    for line in raw_lines:
+        for unit, count in unit_counts_in_line(line, loras).items():
+            total[unit] = total.get(unit, 0) + count
+    return {unit for unit, count in total.items() if count >= 2}
 
 
 def per_line_assign(raw_lines: list[str], loras: list[LoraInfo]) -> RegionPlan | None:
@@ -127,7 +163,10 @@ def per_line_assign(raw_lines: list[str], loras: list[LoraInfo]) -> RegionPlan |
         else:
             for i in hits:
                 sets[i].add(unit)
-    return RegionPlan(n, [frozenset(s) for s in sets], common, "per_line")
+    return RegionPlan(
+        n, [frozenset(s) for s in sets], common, "per_line",
+        duplicated_units=_duplicated_units(raw_lines, loras),
+    )
 
 
 def explicit_assign(region_loras, n_regions: int, loras: list[LoraInfo],
@@ -155,7 +194,11 @@ def explicit_assign(region_loras, n_regions: int, loras: list[LoraInfo],
     assigned = set().union(*sets) if sets else set()
     all_units = set().union(*units_by_key.values()) if units_by_key else set()
     common = all_units - assigned
-    return RegionPlan(n_regions, [frozenset(s) for s in sets], common, "explicit", notes)
+    duplicated = _duplicated_units(raw_lines, loras) if raw_lines else set()
+    return RegionPlan(
+        n_regions, [frozenset(s) for s in sets], common, "explicit", notes,
+        duplicated_units=duplicated,
+    )
 
 
 def parse_region_loras(value) -> list[list[str]] | None:

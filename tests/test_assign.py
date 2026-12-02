@@ -75,6 +75,45 @@ class PerLineTest(unittest.TestCase):
             frozenset({(A, 0.8), (B, 0.8), (STYLE, 1.0)}),
         )
 
+    def test_common_only_tag_is_duplicated_and_actionable(self):
+        # The reported bug: no character LoRAs, only the style LoRA written
+        # on every line at 0.8. Nothing to separate (useful is False), but
+        # the tag is registered once per line, so the plan must still be
+        # actionable or Forge applies it twice.
+        plan = per_line_assign(
+            ["left <lora:style:0.8>", "right <lora:style:0.8>"],
+            loras("style"),
+        )
+        self.assertEqual(plan.common, {(STYLE, 0.8)})
+        self.assertEqual(plan.region_sets, [frozenset(), frozenset()])
+        self.assertFalse(plan.useful)
+        self.assertEqual(plan.duplicated_units, {(STYLE, 0.8)})
+        self.assertTrue(plan.needs_dedupe)
+        self.assertTrue(plan.actionable)
+
+    def test_tag_on_two_of_three_lines_is_duplicated(self):
+        plan = per_line_assign(
+            ["a <lora:style:1>", "b <lora:style:1>", "c"],
+            loras("style"),
+        )
+        self.assertEqual(plan.duplicated_units, {(STYLE, 1.0)})
+
+    def test_tag_twice_on_one_line_is_duplicated(self):
+        plan = per_line_assign(
+            ["left <lora:style:0.8> <lora:style:0.8>", "right"],
+            loras("style"),
+        )
+        self.assertEqual(plan.duplicated_units, {(STYLE, 0.8)})
+        self.assertTrue(plan.actionable)
+
+    def test_single_occurrence_tag_is_not_duplicated(self):
+        plan = per_line_assign(
+            ["left <lora:a:0.8>", "right <lora:b:0.8>"],
+            loras("a", "b"),
+        )
+        self.assertEqual(plan.duplicated_units, set())
+        self.assertFalse(plan.needs_dedupe)
+
     def test_no_tags_at_all_returns_none(self):
         self.assertIsNone(per_line_assign(["left", "right"], loras("a")))
 
@@ -119,6 +158,33 @@ class ExplicitTest(unittest.TestCase):
         plan = build_plan(["left", "right"], loras("a"))
         self.assertEqual(plan.source, "none")
         self.assertFalse(plan.useful)
+        self.assertFalse(plan.actionable)
+
+    def test_explicit_empty_assignment_with_style_on_every_line(self):
+        # Generator form for two LoRA-less characters: region_loras names
+        # nobody, the style tag is written on both lines.
+        plan = build_plan(
+            ["left <lora:style:0.8>", "right <lora:style:0.8>"],
+            loras("style"),
+            region_loras=[[], []],
+        )
+        self.assertEqual(plan.source, "explicit")
+        self.assertEqual(plan.common, {(STYLE, 0.8)})
+        self.assertFalse(plan.useful)
+        self.assertEqual(plan.duplicated_units, {(STYLE, 0.8)})
+        self.assertTrue(plan.actionable)
+
+    def test_explicit_common_written_once_is_not_actionable(self):
+        # A shared LoRA written once (e.g. Forge Couple's Common) has no
+        # duplicate registration to correct and nothing to separate.
+        plan = build_plan(
+            ["left <lora:style:0.8>", "right"],
+            loras("style"),
+            region_loras=[[], []],
+        )
+        self.assertEqual(plan.common, {(STYLE, 0.8)})
+        self.assertEqual(plan.duplicated_units, set())
+        self.assertFalse(plan.actionable)
 
 
 if __name__ == "__main__":
