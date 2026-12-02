@@ -1,5 +1,7 @@
 # Regional LoRA for Forge Couple
 
+English | [日本語](README.ja.md)
+
 <img src="icon.png" alt="Regional LoRA icon" width="128">
 
 **Per-region LoRA assignment for [Forge Couple](https://github.com/Haoming02/sd-forge-couple), driven by your prompt text.**
